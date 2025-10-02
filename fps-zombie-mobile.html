@@ -1,0 +1,567 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no"/>
+<title>FPS Zombie — Raycasting Mobile (10 Levels)</title>
+<style>
+  :root{
+    --bg1:#0b1220; --bg2:#0f1724; --ui:#e6eef6; --muted:#94a3b8; --accent:#ffd166; --good:#34d399; --bad:#fb7185;
+  }
+  html,body{height:100%}
+  body{
+    margin:0; background:linear-gradient(180deg,var(--bg1),var(--bg2));
+    color:var(--ui); font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial;
+    display:flex; align-items:center; justify-content:center; padding:8px;
+    -webkit-user-select:none; user-select:none; overflow:hidden;
+    -webkit-tap-highlight-color:transparent; touch-action:none;
+  }
+  .wrap{ width:100%; max-width:1100px; position:relative }
+  .hud{
+    display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between;
+    margin:0 0 8px 0; font-size:13px; color:var(--muted);
+  }
+  .bar{ display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .pill{ background:#ffffff10; border:1px solid #ffffff20; padding:6px 10px; border-radius:10px; }
+  .btn{ background:transparent; border:1px solid #ffffff2a; color:var(--muted); padding:6px 10px; border-radius:10px; cursor:pointer }
+  canvas{
+    width:100%; aspect-ratio: 16/9; max-height:76vh;
+    image-rendering: pixelated; image-rendering: crisp-edges;
+    border-radius:14px; box-shadow: 0 10px 28px rgba(2,6,23,.5); background:#101826;
+    touch-action:none;
+  }
+  .hint{ text-align:center; font-size:12px; color:var(--muted); margin-top:6px }
+
+  /* Mobile overlays */
+  .controls{ position:absolute; inset:0; pointer-events:none; }
+  .pad{
+    position:absolute; bottom:12px; width:36%; max-width:320px; aspect-ratio:1/1;
+    pointer-events:auto; touch-action:none; opacity:0.95;
+  }
+  .left{ left:12px; }
+  .right{ right:12px; }
+  .stick-base{
+    position:absolute; inset:0; border-radius:20px; background:#ffffff14; border:1px dashed #ffffff26;
+  }
+  .stick-thumb{
+    position:absolute; width:40%; aspect-ratio:1/1; left:30%; top:30%;
+    border-radius:999px; background:#ffffff33; border:2px solid #ffffff55;
+    transform:translate(0,0);
+  }
+  .btns{
+    position:absolute; right:16px; bottom:16px; display:flex; gap:10px; flex-wrap:wrap; width:min(50%,420px);
+    justify-content:flex-end; pointer-events:auto;
+  }
+  .cbtn{
+    background:#ffffff12; border:1px solid #ffffff33; color:#e6eef6;
+    padding:10px 14px; border-radius:12px; font-size:14px; min-width:88px; text-align:center;
+    user-select:none;
+  }
+  .cbtn:active{ transform:scale(0.97) }
+
+  @media (max-width:640px){
+    .pill{ padding:5px 8px; font-size:12px }
+    .btn{ padding:5px 8px; font-size:12px }
+    .cbtn{ min-width:76px; padding:8px 12px; font-size:13px }
+  }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="hud">
+      <div class="bar">
+        <div class="pill">❤️ HP: <span id="hp">100</span></div>
+        <div class="pill">🔫 Ammo: <span id="ammo">0</span></div>
+        <div class="pill">🧟 Left: <span id="left">0</span></div>
+        <div class="pill">🏆 Level: <span id="lvl">1</span>/10</div>
+        <div class="pill">⭐ Score: <span id="score">0</span></div>
+        <div class="pill">🥇 High: <span id="hiscore">0</span></div>
+      </div>
+      <div class="bar">
+        <button id="restart" class="btn">Mulai Ulang</button>
+        <button id="pause" class="btn">Jeda</button>
+      </div>
+    </div>
+
+    <canvas id="game" width="1024" height="576"></canvas>
+    <div class="hint">HP: analog kiri untuk jalan/strafe • analog kanan untuk putar kamera • FIRE tahan untuk menembak • RELOAD isi ulang • PC: klik kanvas untuk mouse-look, WASD, klik kiri, Shift, R</div>
+
+    <!-- Mobile controls -->
+    <div class="controls" aria-hidden="false">
+      <div class="pad left" id="padMove">
+        <div class="stick-base"></div>
+        <div class="stick-thumb" id="thumbMove"></div>
+      </div>
+      <div class="pad right" id="padLook">
+        <div class="stick-base"></div>
+        <div class="stick-thumb" id="thumbLook"></div>
+      </div>
+      <div class="btns">
+        <div class="cbtn" id="btnFire">FIRE</div>
+        <div class="cbtn" id="btnReload">RELOAD</div>
+        <div class="cbtn" id="btnPause">PAUSE</div>
+      </div>
+    </div>
+  </div>
+
+<script>
+/* =========================================================
+   FPS Zombie (Raycaster) — Mobile Friendly, 10 Levels
+   - Analog kiri gerak/strafe, analog kanan yaw (putar kamera)
+   - Tombol FIRE/RELOAD/PAUSE, plus keyboard+mouse di desktop
+   - High Score localStorage
+   ========================================================= */
+const cvs = document.getElementById('game');
+const ctx = cvs.getContext('2d');
+const ui = {
+  hp: document.getElementById('hp'),
+  ammo: document.getElementById('ammo'),
+  left: document.getElementById('left'),
+  lvl: document.getElementById('lvl'),
+  score: document.getElementById('score'),
+  hiscore: document.getElementById('hiscore'),
+  restart: document.getElementById('restart'),
+  pause: document.getElementById('pause'),
+};
+const HS_KEY = 'fps_zombie_hiscore_mobile_v1';
+let hiscore = +localStorage.getItem(HS_KEY) || 0; ui.hiscore.textContent = hiscore;
+
+const W = cvs.width, H = cvs.height, HALF_H=H/2;
+const FOV = Math.PI/3;             // 60°
+const NUM_RAYS = W;                // 1 ray per column
+const MAX_DIST = 20.0;
+const WALL_SHADE = ['#203046','#172638','#101b2a','#0a1420'];
+
+// Map (0=floor, 1=wall, 2=pillar)
+const baseMap = [
+  [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+  [1,0,0,0,0,0,0,0,0,0,0,0,0,0,2,1],
+  [1,0,0,0,0,0,1,0,0,0,0,1,0,0,0,1],
+  [1,0,1,0,0,0,1,0,0,1,0,1,0,0,0,1],
+  [1,0,1,0,0,0,0,0,1,1,0,0,0,1,0,1],
+  [1,0,0,0,0,1,0,0,0,0,0,1,0,1,0,1],
+  [1,0,1,1,0,0,0,0,0,1,0,0,0,1,0,1],
+  [1,0,0,0,0,0,0,2,0,0,0,0,0,0,0,1],
+  [1,0,1,0,1,0,0,0,0,1,0,1,0,0,0,1],
+  [1,0,0,0,0,0,0,0,0,0,2,0,1,0,0,1],
+  [1,0,0,1,0,1,0,0,1,0,0,0,0,1,0,1],
+  [1,0,0,0,0,0,1,0,0,0,0,1,0,0,0,1],
+  [1,0,0,0,1,0,0,0,0,0,0,0,0,2,0,1],
+  [1,0,0,0,0,0,0,0,1,0,0,0,0,0,0,1],
+  [1,2,0,0,0,0,0,0,0,0,0,0,0,0,2,1],
+  [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+];
+const MAP_W = baseMap[0].length, MAP_H = baseMap.length;
+
+// Utils
+const clamp = (v,a,b)=>Math.max(a,Math.min(b,v));
+const rnd = (a,b)=>a+Math.random()*(b-a);
+
+// Player/world
+let player, zombs, drops, rays, level, score, running;
+let ammo, mag, magSize, reloadT, reloading=0, shootCD=0, hurtFlash=0;
+const LVL_ZOMB = [6,8,10,12,14,16,18,20,24,28];  // 10 level
+const Z_BASE_SPD = 1.10, Z_LVL_BONUS = 0.17, Z_DMG = 12;
+const P_SPD = 2.2, P_SPRINT = 1.5, P_TURN_MOUSE = 0.0024, P_TURN_TOUCH = 0.055; // yaw dari joystick kanan
+const GUN = { dmg: 35, rof: 140, range: 9.0 }; // hitscan pistol
+
+// Input (keyboard + mobile sticks)
+const pressed = {};
+const moveStick = {x:0,y:0};   // analog kiri
+const lookStick = {x:0,y:0};   // analog kanan (x=horizontal yaw)
+let fireHeld = false;
+
+// ====== Desktop input ======
+window.addEventListener('keydown', e=>{ pressed[e.code]=true; if(e.code==='KeyP') togglePause(); if(e.code==='KeyR') startReload(); });
+window.addEventListener('keyup', e=>{ pressed[e.code]=false; });
+
+cvs.addEventListener('click', ()=>{ if(!isMobile()) cvs.requestPointerLock(); });
+document.addEventListener('pointerlockchange', ()=>{
+  if(document.pointerLockElement===cvs){
+    document.addEventListener('mousemove', onMouseMove);
+    cvs.addEventListener('mousedown', onMouseDown);
+  }else{
+    document.removeEventListener('mousemove', onMouseMove);
+    cvs.removeEventListener('mousedown', onMouseDown);
+  }
+});
+function onMouseMove(e){ player.a += e.movementX * P_TURN_MOUSE; }
+function onMouseDown(e){ if(e.button===0){ fireHeld=true; } }
+window.addEventListener('mouseup', ()=>{ fireHeld=false; });
+
+// ====== Mobile sticks & buttons ======
+const padMove = document.getElementById('padMove');
+const padLook = document.getElementById('padLook');
+const thumbMove = document.getElementById('thumbMove');
+const thumbLook = document.getElementById('thumbLook');
+const btnFire   = document.getElementById('btnFire');
+const btnReload = document.getElementById('btnReload');
+const btnPause  = document.getElementById('btnPause');
+
+function makeStick(padEl, thumbEl, onVec){
+  let active=false, id=-1, cx=0, cy=0, radius=0;
+  function start(e){
+    const touches = e.changedTouches||[e];
+    for(const t of touches){
+      if(active) continue;
+      if(e.target!==padEl && !padEl.contains(t.target)) continue;
+      active=true; id=t.identifier??0;
+      const r = padEl.getBoundingClientRect();
+      cx = r.left + r.width/2; cy = r.top + r.height/2; radius = r.width*0.36;
+      update(t);
+    }
+  }
+  function update(t){
+    if(!active) return;
+    const x = (t.clientX ?? t.pageX), y = (t.clientY ?? t.pageY);
+    let dx = x - cx, dy = y - cy;
+    const L = Math.hypot(dx,dy); let nx=0, ny=0;
+    if(L>0){ nx = dx/Math.max(L,1); ny = dy/Math.max(L,1); }
+    const m = Math.min(L, radius);
+    thumbEl.style.transform = `translate(${nx*m}px, ${ny*m}px)`;
+    onVec(nx*(L>10?1:0), ny*(L>10?1:0)); // deadzone
+  }
+  function move(e){
+    const touches = e.changedTouches||[e];
+    for(const t of touches){ if((t.identifier??0)===id) update(t); }
+  }
+  function end(e){
+    const touches = e.changedTouches||[e];
+    for(const t of touches){
+      if((t.identifier??0)===id){ active=false; id=-1; thumbEl.style.transform='translate(0,0)'; onVec(0,0); }
+    }
+  }
+  padEl.addEventListener('touchstart', start, {passive:false});
+  padEl.addEventListener('touchmove',  move,  {passive:false});
+  window.addEventListener('touchend',  end,   {passive:false});
+  window.addEventListener('touchcancel',end,  {passive:false});
+}
+makeStick(padMove, thumbMove, (x,y)=>{ moveStick.x=x; moveStick.y=y; });
+makeStick(padLook, thumbLook, (x,y)=>{ lookStick.x=x; lookStick.y=y; });
+
+function holdButton(el, down, up){
+  const downFn=()=>{ down&&down(); };
+  const upFn=()=>{ up&&up(); };
+  el.addEventListener('touchstart', e=>{ e.preventDefault(); downFn(); }, {passive:false});
+  el.addEventListener('touchend',   e=>{ e.preventDefault(); upFn();   }, {passive:false});
+  el.addEventListener('touchcancel',e=>{ e.preventDefault(); upFn();   }, {passive:false});
+  el.addEventListener('mousedown',  e=>{ e.preventDefault(); downFn(); });
+  window.addEventListener('mouseup', upFn);
+}
+holdButton(btnFire, ()=>{ fireHeld=true; }, ()=>{ fireHeld=false; });
+btnReload.addEventListener('click', ()=> startReload());
+btnPause.addEventListener('click', ()=> togglePause());
+
+// ====== Raycasting ======
+let rays = new Array(NUM_RAYS);
+function castRays(){
+  for(let x=0;x<NUM_RAYS;x++){
+    const camX = (2*x/NUM_RAYS - 1); // -1..1
+    const rayA = player.a + Math.atan(camX*Math.tan(FOV/2));
+    rays[x] = castSingle(rayA);
+  }
+}
+function castSingle(ang){
+  const sin=Math.sin(ang), cos=Math.cos(ang);
+  let mapX=Math.floor(player.x), mapY=Math.floor(player.y);
+  const deltaX=Math.abs(1/(cos||1e-6)), deltaY=Math.abs(1/(sin||1e-6));
+  let stepX,stepY,side,sideX,sideY;
+  if(cos<0){ stepX=-1; sideX=(player.x-mapX)*deltaX; } else { stepX=1; sideX=(mapX+1-player.x)*deltaX; }
+  if(sin<0){ stepY=-1; sideY=(player.y-mapY)*deltaY; } else { stepY=1; sideY=(mapY+1-player.y)*deltaY; }
+  let hit=0, wall=0;
+  for(let i=0;i<64;i++){
+    if(sideX<sideY){ sideX+=deltaX; mapX+=stepX; side=0; }
+    else { sideY+=deltaY; mapY+=stepY; side=1; }
+    wall = baseMap[mapY]?.[mapX] ?? 1;
+    if(wall>0){ hit=1; break; }
+  }
+  let dist;
+  if(hit){
+    if(side===0) dist = (mapX - player.x + (1-stepX)/2)/ (cos||1e-6);
+    else         dist = (mapY - player.y + (1-stepY)/2)/ (sin||1e-6);
+  } else dist = MAX_DIST;
+  return { dist: Math.min(dist,MAX_DIST), side, wall };
+}
+
+// ====== Sprites (billboard) ======
+function drawSprite(x,y,color){
+  const dx = x - player.x, dy = y - player.y;
+  const dist = Math.hypot(dx,dy);
+  const ang = Math.atan2(dy,dx) - player.a;
+  const halfFov = FOV/2;
+  // wrap ke -pi..pi dan cek di FOV
+  let rel = Math.atan(Math.tan(ang));
+  if(rel<-halfFov || rel>halfFov) return;
+  const size = Math.min(1800, (H/(dist+0.0001))*90);
+  const sx = (rel/halfFov)*(W/2) + (W/2);
+  const top = HALF_H - size/2;
+  const sxi = sx|0, half = (size/2)|0;
+  ctx.fillStyle = color;
+  for(let xo=-half; xo<=half; xo++){
+    const col = sxi+xo; if(col<0||col>=W) continue;
+    if(dist < rays[col].dist) ctx.fillRect(col, top|0, 1, size|0);
+  }
+}
+
+// ====== World & logic ======
+let zombs=[], drops=[];
+const GUN_RANGE = GUN.range;
+function occluded(x0,y0,x1,y1){
+  const steps = 32;
+  for(let i=1;i<=steps;i++){
+    const t=i/steps, x=x0+(x1-x0)*t, y=y0+(y1-y0)*t;
+    const cell = baseMap[Math.floor(y)]?.[Math.floor(x)] ?? 1;
+    if(cell>0) return true;
+  }
+  return false;
+}
+
+function spawnLevel(){
+  zombs.length=0; drops.length=0;
+  const count = LVL_ZOMB[level-1];
+  let spawned=0, guard=0;
+  while(spawned<count && guard<2000){
+    guard++;
+    const gx = Math.floor(rnd(1,MAP_W-2)), gy = Math.floor(rnd(1,MAP_H-2));
+    if(baseMap[gy][gx]===0 && Math.hypot(gx-player.x,gy-player.y)>4){
+      zombs.push({ x:gx+0.5, y:gy+0.5, hp: 60+level*15, spd: Z_BASE_SPD+Z_LVL_BONUS*(level-1), anim:0 });
+      spawned++;
+    }
+  }
+}
+
+function tryMove(nx,ny){
+  const bx = baseMap[Math.floor(player.y)]?.[Math.floor(nx)] ?? 1;
+  const by = baseMap[Math.floor(ny)]?.[Math.floor(player.x)] ?? 1;
+  if(bx===0) player.x = nx;
+  if(by===0) player.y = ny;
+}
+
+function startReload(){
+  if(reloading>0) return;
+  if(mag>=magSize || ammo<=0) return;
+  reloading = reloadT;
+}
+function finishReload(){
+  const need = magSize - mag;
+  const take = Math.min(need, ammo);
+  mag += take; ammo -= take; reloading=0; updateUI();
+}
+
+function tryShoot(){
+  if(reloading>0 || shootCD>0) return;
+  if(mag<=0){ startReload(); return; }
+  shootCD = GUN.rof; mag--; updateUI();
+
+  // hitscan bidik lurus, pilih zombie terdekat yg tidak tertutup tembok
+  let best=null, bestDist=1e9;
+  for(const z of zombs){
+    const dx = z.x - player.x, dy = z.y - player.y;
+    const dist = Math.hypot(dx,dy); if(dist>GUN_RANGE) continue;
+    const ux=dx/(dist||1), uy=dy/(dist||1);
+    const dot = ux*Math.cos(player.a) + uy*Math.sin(player.a);
+    if(dot >= Math.cos(3.5*Math.PI/180)){ // ~3.5°
+      if(!occluded(player.x,player.y,z.x,z.y) && dist<bestDist){ best=z; bestDist=dist; }
+    }
+  }
+  if(best){
+    best.hp -= GUN.dmg; score += 3;
+    if(best.hp<=0){
+      score += 12;
+      if(Math.random()<0.65) drops.push({type:'ammo', x:best.x, y:best.y, life:12_000});
+      else if(Math.random()<0.18) drops.push({type:'med', x:best.x, y:best.y, life:12_000});
+      zombs.splice(zombs.indexOf(best),1);
+      if(zombs.length===0) nextLevel();
+    }
+    updateUI();
+  }
+}
+
+function nextLevel(){
+  if(level>=10){ win(); return; }
+  level++;
+  player.x=2.5; player.y=2.5; player.a=0;
+  ammo += 24; // bonus antar level
+  spawnLevel(); updateUI();
+}
+
+function win(){
+  running=false;
+  if(score>hiscore){ hiscore=score; localStorage.setItem(HS_KEY, String(hiscore)); }
+  banner(`Selesai! Skor ${score}`);
+}
+function gameOver(){
+  running=false;
+  if(score>hiscore){ hiscore=score; localStorage.setItem(HS_KEY, String(hiscore)); }
+  banner(`Game Over — Skor ${score}`);
+}
+function banner(text){
+  ctx.save();
+  ctx.fillStyle='rgba(0,0,0,0.6)'; ctx.fillRect(0,0,W,H);
+  ctx.fillStyle='#e6eef6'; ctx.textAlign='center'; ctx.font='bold 42px system-ui,Segoe UI,Roboto';
+  ctx.fillText(text, W/2, H/2);
+  ctx.restore();
+}
+
+// ====== Update & Render ======
+function update(dt){
+  // yaw via mouse atau joystick kanan
+  player.a += lookStick.x * P_TURN_TOUCH * (dt/16.66);
+
+  // movement: keyboard WASD + analog kiri
+  const sprint = (pressed.ShiftLeft||pressed.ShiftRight) ? P_SPRINT : 1.0;
+  let vx=0, vy=0;
+
+  // keyboard
+  if(pressed.KeyW){ vx+=Math.cos(player.a); vy+=Math.sin(player.a); }
+  if(pressed.KeyS){ vx-=Math.cos(player.a); vy-=Math.sin(player.a); }
+  if(pressed.KeyD){ vx+=Math.cos(player.a+Math.PI/2); vy+=Math.sin(player.a+Math.PI/2); }
+  if(pressed.KeyA){ vx+=Math.cos(player.a-Math.PI/2); vy+=Math.sin(player.a-Math.PI/2); }
+
+  // analog kiri (x=strafe, y=maju/mundur)
+  if(Math.abs(moveStick.x)>0.05 || Math.abs(moveStick.y)>0.05){
+    // y negatif = maju (ke atas pad), positif = mundur
+    vx += ( -moveStick.y )*Math.cos(player.a) + ( moveStick.x )*Math.cos(player.a+Math.PI/2);
+    vy += ( -moveStick.y )*Math.sin(player.a) + ( moveStick.x )*Math.sin(player.a+Math.PI/2);
+  }
+
+  const len = Math.hypot(vx,vy)||1; vx/=len; vy/=len;
+  const speed = P_SPD * sprint;
+  tryMove(player.x + vx*speed*dt/16.66, player.y + vy*speed*dt/16.66);
+
+  // reload & shooting
+  if(reloading>0){ reloading = Math.max(0, reloading-dt); if(reloading===0) finishReload(); }
+  if(shootCD>0) shootCD = Math.max(0, shootCD-dt);
+  if(fireHeld) tryShoot();
+
+  // zombie AI
+  for(const z of zombs){
+    z.anim += dt*0.005;
+    const dx = player.x - z.x, dy = player.y - z.y;
+    const dist = Math.hypot(dx,dy);
+    const ux = dx/(dist||1), uy = dy/(dist||1);
+    const nx = z.x + ux * z.spd * dt/16.66 * 0.6;
+    const ny = z.y + uy * z.spd * dt/16.66 * 0.6;
+    if(baseMap[Math.floor(ny)][Math.floor(nx)]===0){ z.x=nx; z.y=ny; }
+    if(dist<0.6){
+      player.hp -= Z_DMG * dt/380;
+      hurtFlash = 120;
+      if(player.hp<=0){ player.hp=0; gameOver(); }
+    }
+  }
+
+  // drops
+  for(let i=drops.length-1;i>=0;i--){
+    const d = drops[i]; d.life -= dt;
+    if(d.life<=0){ drops.splice(i,1); continue; }
+    if(Math.hypot(d.x-player.x, d.y-player.y) < 0.6){
+      if(d.type==='ammo') ammo += 10;
+      else player.hp = Math.min(100, player.hp + 25);
+      drops.splice(i,1);
+    }
+  }
+}
+
+function draw(){
+  // sky/floor
+  ctx.fillStyle = '#0e1a2b'; ctx.fillRect(0,0,W,HALF_H);
+  ctx.fillStyle = '#091321'; ctx.fillRect(0,HALF_H,W,HALF_H);
+
+  castRays();
+
+  // walls
+  for(let x=0;x<NUM_RAYS;x++){
+    const r = rays[x];
+    const k = (H/(r.dist+0.0001));
+    const h = Math.min(H, k*120);
+    const y0 = (HALF_H - h/2)|0;
+    const idx = Math.min(WALL_SHADE.length-1, (r.dist*0.9)|0);
+    let col = (r.wall===2) ? (r.side? '#233b5d' : '#28466f') : (WALL_SHADE[idx]||'#0a1420');
+    ctx.fillStyle = col;
+    ctx.fillRect(x, y0, 1, h);
+  }
+
+  // sprites: sort back-to-front
+  zombs.sort((a,b)=>((b.x-player.x)**2+(b.y-player.y)**2) - ((a.x-player.x)**2+(a.y-player.y)**2));
+  for(const d of drops){ drawSprite(d.x, d.y, d.type==='ammo' ? '#2dd4bf' : '#34d399'); }
+  for(const z of zombs){ drawSprite(z.x, z.y, '#fb7185'); }
+
+  // HUD overlay: crosshair & reload bar & hurt flash
+  ctx.strokeStyle='rgba(230,238,246,0.7)'; ctx.lineWidth=1;
+  ctx.beginPath();
+  ctx.moveTo(W/2-10, H/2); ctx.lineTo(W/2+10, H/2);
+  ctx.moveTo(W/2, H/2-10); ctx.lineTo(W/2, H/2+10);
+  ctx.stroke();
+
+  if(reloading>0){
+    const p = 1 - (reloading/reloadT);
+    ctx.fillStyle='#ffd166'; ctx.fillRect(W/2-60, H-30, 120*p, 6);
+    ctx.strokeStyle='#ffd166'; ctx.strokeRect(W/2-60, H-30, 120, 6);
+  }
+  if(hurtFlash>0){
+    ctx.fillStyle = `rgba(251,113,133,${Math.min(0.35, hurtFlash/200)})`;
+    ctx.fillRect(0,0,W,H);
+    hurtFlash = Math.max(0, hurtFlash-16);
+  }
+}
+
+function updateUI(){
+  ui.hp.textContent = Math.round(player.hp);
+  ui.ammo.textContent = `${mag}/${ammo}`;
+  ui.left.textContent = zombs.length;
+  ui.lvl.textContent = level;
+  ui.score.textContent = score;
+  ui.hiscore.textContent = hiscore;
+}
+
+// ====== Main loop & lifecycle ======
+let last=0, acc=0;
+function loop(ts){
+  if(!running){ draw(); return; }
+  const dt = Math.min(40, ts-last || 16.66); last=ts;
+  const step = 16.66; acc += dt;
+  while(acc>=step){ update(step); acc-=step; }
+  draw(); updateUI();
+  requestAnimationFrame(loop);
+}
+
+function togglePause(){
+  running = !running;
+  ui.pause.textContent = running ? 'Jeda' : 'Lanjut';
+  if(running){ last=performance.now(); requestAnimationFrame(loop); }
+}
+
+function isMobile(){ return /Android|iPhone|iPad|iPod/i.test(navigator.userAgent); }
+
+// ====== Boot ======
+let ammoInit=60, magSizeInit=12, reloadInit=900;
+function setup(){
+  player = { x:2.5, y:2.5, a:0, hp:100 };
+  level=1; score=0; running=true;
+  ammo=ammoInit; magSize=magSizeInit; mag=magSize; reloadT=reloadInit; reloading=0; shootCD=0; hurtFlash=0;
+  spawnLevel(); ui.pause.textContent='Jeda';
+  last=performance.now(); requestAnimationFrame(loop);
+}
+function nextLevel(){ // overridden above; keep for clarity if needed
+  // (already defined above)
+}
+function win(){
+  running=false;
+  if(score>hiscore){ hiscore=score; localStorage.setItem(HS_KEY, String(hiscore)); }
+  banner(`Selesai! Skor ${score}`);
+}
+function gameOver(){
+  running=false;
+  if(score>hiscore){ hiscore=score; localStorage.setItem(HS_KEY, String(hiscore)); }
+  banner(`Game Over — Skor ${score}`);
+}
+
+// Buttons top
+ui.restart.onclick = ()=>setup();
+ui.pause.onclick = ()=>togglePause();
+
+// Start
+setup();
+</script>
+</body>
+</html>
